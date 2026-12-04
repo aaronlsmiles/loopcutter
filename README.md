@@ -119,6 +119,26 @@ directory to the folder holding `loopcutter.toml`.
 | `loops/aiff/`, `loops/wav/` | Cut loops, filed as `<stem>/<tempo band>/`. |
 | `stems/` | Separated stems. |
 
+The sound (masters, loops and stems) can live somewhere else, such as your
+music library, while the notes stay in the workspace. Set it under `[paths]`;
+`~` is expanded and a relative path is read from the workspace folder. The
+same no-remote rule applies to those folders, and `prep` never reads them as
+sources:
+
+```toml
+[paths]
+masters = "~/Music/loopcutter/masters"
+loops = "~/Music/loopcutter/loops"
+stems = "~/Music/loopcutter/stems"
+```
+
+To move sound that's already there, move the files, set `[paths]`, and run
+`prep` once: it points `tracks.csv` at the new folder (`MOVED`). Then relocate
+the files in your DJ app, which matches tracks by their exact path; paths are
+read through links, so import from the folder `prep` names. A git repository
+with a remote anywhere above a folder (a dotfiles repo in your home folder,
+say) makes that folder off limits.
+
 `loopcutter.toml` settings:
 
 | Key | Default | What it does |
@@ -126,7 +146,8 @@ directory to the folder holding `loopcutter.toml`.
 | `[audio] sample_rate` | `48000` | The rate of every master. A cut never resamples. |
 | `[audio] subtype` | `"PCM_24"` | The masters' sample format. |
 | `[audio] headroom_db` | `3.0` (0 if absent) | Gain taken off every master, so overs from decoding and resampling loud sources fit instead of clipping. Changing it only affects masters made afterwards. |
-| `[prep] replaced_dir` | `"masters/.replaced"` | Where a copy of a master built from a lossy file is kept when a lossless copy replaces it. Point it outside `masters/` if you drag that whole folder into a DJ app. |
+| `[paths] masters`, `loops`, `stems` | inside the workspace | Where the sound goes (see above). |
+| `[prep] replaced_dir` | `"masters/.replaced"` | Where a copy of a master built from a lossy file is kept when a lossless copy replaces it. A path starting `masters/` is inside the masters folder, wherever `[paths]` puts it. Point it outside `masters/` if you drag that whole folder into a DJ app. |
 | `[sources] paths` | `[]` | Folders or files that `prep` reads when given none. |
 | `[snap] max_shift_ms` | `60` | The furthest a start may be moved onto the grid. |
 | `[marking] app` | `"rekordbox"` | What `import` reads when `--from` isn't given: `rekordbox`, `rekordbox-xml` or `serato`. |

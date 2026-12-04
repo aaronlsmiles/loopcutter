@@ -3,6 +3,8 @@
 A workspace is any folder containing loopcutter.toml. Commands find it the way
 git finds a repository, by walking up from the current directory. A workspace
 may never sit inside a repository that has a remote: it holds private data.
+Its sound (masters, loops, stems) lives inside it unless [paths] in loopcutter.toml
+puts it elsewhere, for example in a music library; the same rule applies there.
 """
 
 from __future__ import annotations
@@ -14,6 +16,8 @@ from pathlib import Path
 
 MARKER = "loopcutter.toml"
 DIRS = ("masters", "analysis", "manifests", "reports", "loops/aiff", "loops/wav", "stems")
+NOTE_DIRS = ("analysis", "manifests", "reports")
+SOUND_DIRS = ("masters", "loops", "stems")
 
 DEFAULT_CONFIG = """\
 # loopcutter workspace. Everything in this folder is private working data.
@@ -25,6 +29,11 @@ headroom_db = 3.0       # taken off every master, so overs from decoding and res
 
 [sources]
 paths = []              # folders or files that `loopcutter prep` reads by default
+
+[paths]                 # where the sound goes; leave these out to keep it in this folder
+# masters = "~/Music/loopcutter/masters"
+# loops = "~/Music/loopcutter/loops"
+# stems = "~/Music/loopcutter/stems"
 
 [prep]
 replaced_dir = "masters/.replaced"   # a copy of a lossy-built master is kept here when a lossless copy replaces it
@@ -50,9 +59,25 @@ class Workspace:
     root: Path
     config: dict = field(default_factory=dict)
 
+    def _sound(self, name: str) -> Path:
+        configured = self.config.get("paths", {}).get(name)
+        return _resolve(self.root, configured) if configured else self.root / name
+
     @property
     def masters(self) -> Path:
-        return self.root / "masters"
+        return self._sound("masters")
+
+    @property
+    def replaced_dir(self) -> Path:
+        value = self.setting("prep", "replaced_dir")
+        if not value:
+            return self.masters / ".replaced"
+        path = Path(value).expanduser()
+        if path.is_absolute():
+            return path
+        if path.parts[0] == "masters":           # "masters/..." means inside the masters folder, wherever it is
+            return self.masters.joinpath(*path.parts[1:])
+        return self.root / path
 
     @property
     def tracks_csv(self) -> Path:
@@ -72,20 +97,38 @@ class Workspace:
 
     @property
     def loops(self) -> Path:
-        return self.root / "loops"
+        return self._sound("loops")
 
     @property
     def stems(self) -> Path:
-        return self.root / "stems"
+        return self._sound("stems")
 
     def setting(self, section: str, key: str, default=None):
         return self.config.get(section, {}).get(key, default)
 
 
+def _resolve(root: Path, value: str) -> Path:
+    path = Path(value).expanduser()
+    return (path if path.is_absolute() else root / path).resolve()
+
+
 def load_workspace(root: str | Path) -> Workspace:
     root = Path(root).expanduser().resolve()
     with (root / MARKER).open("rb") as handle:
-        return Workspace(root=root, config=tomllib.load(handle))
+        ws = Workspace(root=root, config=tomllib.load(handle))
+    paths = ws.config.get("paths", {})
+    if not isinstance(paths, dict):
+        raise WorkspaceError("[paths] in loopcutter.toml must be a section, with masters, loops and stems under it")
+    for name, value in paths.items():
+        if name in SOUND_DIRS and not isinstance(value, str):
+            raise WorkspaceError(f"[paths] {name} must be a folder path in quotes, not {value!r}")
+    for name in SOUND_DIRS:
+        if ws.config.get("paths", {}).get(name):
+            repo = _repo_with_remote(getattr(ws, name))
+            if repo is not None:
+                raise WorkspaceError(f"[paths] {name} = {getattr(ws, name)} is inside {repo}, a git repository "
+                                     "with a remote; the sound is private, so put it somewhere else")
+    return ws
 
 
 def find_workspace(start: str | Path | None = None) -> Workspace | None:
@@ -99,9 +142,11 @@ def find_workspace(start: str | Path | None = None) -> Workspace | None:
 def _repo_with_remote(path: Path) -> Path | None:
     for candidate in (path, *path.parents):
         if (candidate / ".git").exists():
-            remotes = subprocess.run(["git", "-C", str(candidate), "remote"],
-                                     capture_output=True, text=True).stdout.strip()
-            return candidate if remotes else None
+            answer = subprocess.run(["git", "-C", str(candidate), "remote"], capture_output=True, text=True)
+            if answer.returncode != 0:          # unknown is treated as unsafe: the folder holds private audio
+                raise WorkspaceError(f"can't tell whether {candidate} has a remote "
+                                     f"(git said: {answer.stderr.strip()}); fix that or use another folder")
+            return candidate if answer.stdout.strip() else None
     return None
 
 
@@ -111,9 +156,11 @@ def init_workspace(root: str | Path) -> Workspace:
     if repo is not None:
         raise WorkspaceError(f"{root} is inside {repo}, a git repository with a remote; "
                              "a workspace holds private data, so put it somewhere else")
-    for sub in DIRS:
-        (root / sub).mkdir(parents=True, exist_ok=True)
+    root.mkdir(parents=True, exist_ok=True)
     for name, text in ((MARKER, DEFAULT_CONFIG), (".gitignore", GITIGNORE)):
         if not (root / name).exists():
             (root / name).write_text(text, encoding="utf-8")
-    return load_workspace(root)
+    ws = load_workspace(root)
+    for folder in (*(root / sub for sub in NOTE_DIRS), ws.masters, ws.loops / "aiff", ws.loops / "wav", ws.stems):
+        folder.mkdir(parents=True, exist_ok=True)
+    return ws

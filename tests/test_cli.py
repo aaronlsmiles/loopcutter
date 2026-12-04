@@ -536,3 +536,83 @@ def test_a_rebuild_is_saved_even_if_a_later_track_stops_the_run(tmp_path, click_
         main(["prep", str(wav.parent)])
     record = load_tracks(ws.tracks_csv)["Song"]
     assert record.source.endswith("Song.wav") and record.bpm == 0.0
+
+
+def _ws_with_sound_elsewhere(tmp_path):
+    root = tmp_path / "ws"
+    root.mkdir()
+    sound = tmp_path / "sound"
+    (root / "loopcutter.toml").write_text(
+        f'[paths]\nmasters = "{sound}/masters"\nloops = "{sound}/loops"\nstems = "{sound}/stems"\n')
+    return init_workspace(root), sound
+
+
+def test_prep_writes_masters_to_the_configured_folder(tmp_path, click_track, monkeypatch):
+    ws, sound = _ws_with_sound_elsewhere(tmp_path)
+    monkeypatch.chdir(ws.root)
+    mp3, _wav = _two_copies(tmp_path, click_track)
+    assert main(["prep", str(mp3)]) == 0
+    assert (sound / "masters" / "Song.aiff").is_file() and not (ws.root / "masters").exists()
+    assert load_tracks(ws.tracks_csv)["Song"].master == str((sound / "masters" / "Song.aiff").resolve())
+
+
+def test_prep_never_takes_the_configured_loops_or_stems_as_sources(tmp_path, click_track, monkeypatch, capsys):
+    ws, sound = _ws_with_sound_elsewhere(tmp_path)
+    monkeypatch.chdir(ws.root)
+    audio, sr = sf.read(str(click_track["path"]), dtype="float32", always_2d=True)
+    (sound / "loops" / "aiff").mkdir(parents=True, exist_ok=True); (sound / "stems").mkdir(parents=True, exist_ok=True)
+    sf.write(str(sound / "loops" / "aiff" / "A loop.aiff"), audio, sr, format="AIFF", subtype="PCM_24")
+    sf.write(str(sound / "stems" / "drums.wav"), audio, sr)
+    assert main(["prep", str(sound)]) == 2                  # nothing but the workspace's own sound
+    assert not any(ws.masters.glob("*.aiff"))
+
+
+def test_init_lists_where_the_sound_will_go(tmp_path, capsys):
+    root = tmp_path / "ws"
+    root.mkdir()
+    (root / "loopcutter.toml").write_text(f'[paths]\nmasters = "{tmp_path}/sound/masters"\n')
+    assert main(["init", str(root)]) == 0
+    out = capsys.readouterr().out
+    assert f"{(tmp_path / 'sound' / 'masters').resolve()}/" in out and "  masters/" not in out
+
+
+def test_prep_points_the_row_at_the_new_masters_folder(tmp_path, click_track, monkeypatch):
+    ws = init_workspace(tmp_path / "ws")
+    monkeypatch.chdir(ws.root)
+    mp3, _wav = _two_copies(tmp_path, click_track)
+    assert main(["prep", str(mp3)]) == 0
+    sound = tmp_path / "sound" / "masters"
+    toml = ws.root / "loopcutter.toml"
+    toml.write_text(toml.read_text().replace("[paths]", f'[paths]\nmasters = "{sound}"', 1))
+    sound.mkdir(parents=True)
+    (ws.root / "masters" / "Song.aiff").rename(sound / "Song.aiff")            # moved, as a person would
+    assert main(["prep", str(mp3)]) == 0
+    assert load_tracks(ws.tracks_csv)["Song"].master == str((sound / "Song.aiff").resolve())
+
+
+def test_prep_never_takes_an_outside_replaced_dir_as_a_source(tmp_path, click_track, monkeypatch):
+    ws = init_workspace(tmp_path / "ws")
+    kept = tmp_path / "kept"
+    kept.mkdir()
+    toml = ws.root / "loopcutter.toml"
+    toml.write_text(toml.read_text().replace('replaced_dir = "masters/.replaced"', f'replaced_dir = "{kept}"'))
+    monkeypatch.chdir(ws.root)
+    audio, sr = sf.read(str(click_track["path"]), dtype="float32", always_2d=True)
+    sf.write(str(kept / "Old.aiff_20261204.aiff"), audio, sr, format="AIFF", subtype="PCM_24")
+    assert main(["prep", str(kept)]) == 2
+
+
+@pytest.mark.parametrize("command", [["scan"], ["cut", "m.csv"], ["provenance", "m.csv"]])
+def test_a_refused_sound_folder_is_an_error_not_a_traceback(tmp_path, monkeypatch, capsys, command):
+    import subprocess
+
+    public = tmp_path / "public"
+    subprocess.run(["git", "init", "-q", str(public)], check=True)
+    subprocess.run(["git", "-C", str(public), "remote", "add", "origin", "https://example.com/x.git"], check=True)
+    root = tmp_path / "ws"
+    root.mkdir()
+    (root / "loopcutter.toml").write_text(f'[paths]\nloops = "{public}/loops"\n')
+    monkeypatch.chdir(root)
+    assert main(command) == 2
+    err = capsys.readouterr().err
+    assert "error:" in err and "remote" in err and "Traceback" not in err

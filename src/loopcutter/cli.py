@@ -40,7 +40,7 @@ from .naming import build_filename, copies_of, library_subdir, loop_code, same_n
 from .timing import parse_position, rates_that_tile, tiling_error_ms, tiling_error_samples
 from .trackdb import load_tracks, save_tracks, track_id_for
 from .verify import Check, verify_cut
-from .workspace import DIRS, WorkspaceError, find_workspace, init_workspace
+from .workspace import WorkspaceError, find_workspace, init_workspace
 
 LIVE_INFERS_BARS = {1, 2, 4, 8, 16}
 
@@ -93,8 +93,10 @@ def _cmd_init(args) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     print(f"workspace ready at {ws.root}")
-    for sub in DIRS:
-        print(f"  {sub}/")
+    for folder in (ws.masters, ws.root / "analysis", ws.manifests, ws.reports,
+                   ws.loops / "aiff", ws.loops / "wav", ws.stems):
+        shown = folder.relative_to(ws.root) if folder.is_relative_to(ws.root) else folder
+        print(f"  {shown}/")
     return 0
 
 
@@ -134,14 +136,13 @@ def _cmd_prep(args) -> int:
     from .tags import copy_basic_tags
 
     ws = _workspace_or_exit()
-    replaced_dir = Path(ws.setting("prep", "replaced_dir", "masters/.replaced")).expanduser()
-    replaced_dir = replaced_dir if replaced_dir.is_absolute() else ws.root / replaced_dir
-    own = [ws.masters.resolve(), replaced_dir.resolve()]          # the workspace's masters are never sources
+    replaced_dir = ws.replaced_dir
+    own = [d.resolve() for d in (ws.masters, replaced_dir, ws.loops, ws.stems)]   # its own sound is never a source
     sources = [s for s in find_sources(args.sources or ws.setting("sources", "paths", []))
                if not any(s.resolve().is_relative_to(d) for d in own)]
     if not sources:
         print("no audio found - pass files or folders, or set [sources] paths in loopcutter.toml "
-              "(the workspace's own masters are never sources)", file=sys.stderr)
+              "(the workspace's own masters, loops and stems are never sources)", file=sys.stderr)
         return 2
     try:
         headroom = float(ws.setting("audio", "headroom_db", 0.0))
@@ -218,6 +219,9 @@ def _cmd_prep(args) -> int:
         elif moved_from:
             print(f"  CHANGED {result.master.name}: built from {earlier.source}; delete the master "
                   "and its tracks.csv row to rebuild it from this source")
+        elif earlier.master != str(result.master):           # [paths] masters now points somewhere else
+            records[track_id] = replace(earlier, master=str(result.master))
+            print(f"  MOVED {result.master.name}: tracks.csv now has it in {result.master.parent}")
     save_tracks(ws.tracks_csv, records)
     print(f"{made} master(s) written, {len(sources) - made - unbuilt} already there, {unbuilt} not built "
           f"({stale} stale), in {ws.masters}")
@@ -755,6 +759,9 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return args.func(args)
+    except WorkspaceError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     except BrokenPipeError:
         # Piped into head or less and the reader went away. Not an error.
         try:
