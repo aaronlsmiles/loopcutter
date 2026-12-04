@@ -145,3 +145,14 @@ def test_rekordbox_beats_returns_empty_when_analysis_has_no_beat_grid_tag(tmp_pa
 
 def test_parse_note_knows_every_separator_stem():
     assert parse_note("A1 instrumental").stem == "instrumental"
+
+
+class _FakeDBNoRow:
+    def get_content(self, FolderPath):
+        return None
+
+
+def test_rekordbox_beats_warns_when_rekordbox_has_no_track_at_that_path(tmp_path):
+    """A master moved without relocating it in rekordbox has no row under its new path."""
+    with pytest.warns(UserWarning, match="x.aiff"):
+        assert rekordbox_beats(_FakeDBNoRow(), tmp_path / "x.aiff").size == 0

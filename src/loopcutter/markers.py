@@ -163,6 +163,8 @@ def serato_beats(path) -> np.ndarray:
 def rekordbox_beats(db, audio_path) -> np.ndarray:
     content = _one(db.get_content(FolderPath=str(audio_path)))
     if content is None:
+        warnings.warn(f"{Path(audio_path).name}: rekordbox has no track at {audio_path}; "
+                      "if the file moved, relocate it in rekordbox")
         return np.array([])
     anlz = db.read_anlz_file(content, "DAT")
     if anlz is None:
